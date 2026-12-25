@@ -1,0 +1,112 @@
+#pragma kernel CSMain
+
+RWTexture2D<float4> Result;
+Texture2D<float4> Source;
+
+int _Width;
+int _Height;
+
+float4x4 _CameraInverseProjection;
+float4x4 _CameraToWorld;
+
+struct Sphere
+{
+    float3 center;
+    float radius;
+    float3 color;
+};
+
+bool IntersectSphere(
+    float3 rayOrigin,
+    float3 rayDir,
+    Sphere sphere,
+    out float t,
+    out float3 normal)
+{
+    float3 oc = rayOrigin - sphere.center;
+
+    float a = dot(rayDir, rayDir);
+    float halfB = dot(oc, rayDir);
+    float c = dot(oc, oc) - sphere.radius * sphere.radius;
+
+    float discriminant = halfB * halfB - a * c;
+
+    t = 0.0;
+    normal = float3(0.0, 0.0, 0.0);
+
+    if (discriminant < 0.0)
+        return false;
+
+    float sqrtD = sqrt(discriminant);
+
+    float t0 = (-halfB - sqrtD) / a;
+    float t1 = (-halfB + sqrtD) / a;
+
+    if (t0 > 0.001)
+        t = t0;
+    else if (t1 > 0.001)
+        t = t1;
+    else
+        return false;
+
+    float3 hitPoint = rayOrigin + t * rayDir;
+    normal = normalize(hitPoint - sphere.center);
+
+    return true;
+}
+
+Sphere MakeSphere(float3 center, float radius, float3 color)
+{
+    Sphere s;
+    s.center = center;
+    s.radius = radius;
+    s.color = color;
+    return s;
+}
+
+[numthreads(8, 8, 1)]
+void CSMain(uint3 id : SV_DispatchThreadID)
+{
+    if ((int)id.x >= _Width || (int)id.y >= _Height)
+        return;
+
+    float2 uv = (float2(id.xy) + 0.5) / float2(_Width, _Height);
+    float2 ndc = uv * 2.0 - 1.0;
+
+    float4 clipPos = float4(ndc, 1.0, 1.0);
+    float4 viewPos = mul(_CameraInverseProjection, clipPos);
+    viewPos.xyz /= viewPos.w;
+
+    float3 rayDir = normalize(
+        mul((float3x3)_CameraToWorld, normalize(viewPos.xyz))
+    );
+
+    float3 rayOrigin =
+        mul(_CameraToWorld, float4(0.0, 0.0, 0.0, 1.0)).xyz;
+
+    float3 color = Source.Load(int3(id.xy, 0)).rgb;
+
+    float closestT = 1e20;
+
+    Sphere spheres[3];
+    spheres[0] = MakeSphere(float3(0.0, -1.0, 0.0), 0.8, float3(1.0, 0.0, 1.0));
+    spheres[1] = MakeSphere(float3(0.0,  1.0, 0.0), 0.8, float3(0.0, 0.0, 1.0));
+    spheres[2] = MakeSphere(float3(0.0,  3.0, 0.0), 0.8, float3(1.0, 0.0, 0.0));
+
+    for (int i = 0; i < 3; ++i)
+    {
+        float t;
+        float3 normal;
+
+        if (IntersectSphere(rayOrigin, rayDir, spheres[i], t, normal))
+        {
+            if (t < closestT)
+            {
+                closestT = t;
+                color = spheres[i].color;
+            }
+        }
+    }
+
+    Result[id.xy] = float4(color, 1.0);
+}
